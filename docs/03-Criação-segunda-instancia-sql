@@ -1,246 +1,206 @@
-#Windows Installer: Recuperando pacote MSI ausente durante instalação do SQL Server 2019
+Resolução de problema na instalação do SQL Server
 
-OBS: foi encontrado um problema na isntalação da segunda instância do SQL server
-## Objetivo
+Objetivo
 
-Este documento apresenta um procedimento de diagnóstico e recuperação de um problema do Windows Installer encontrado durante a tentativa de adicionar uma segunda instância do Microsoft SQL Server 2019 Developer em uma máquina que já possuía uma instância funcional.
-Durante a instalação, o Windows solicitava repetidamente o arquivo msoledbsql.msi, mas não conseguia localizar ou aceitar o pacote informado.
+Documentar o problema encontrado durante a tentativa de instalação de uma segunda instância do SQL Server 2019 na VM 101, registrando as verificações realizadas, a identificação do pacote MSI solicitado pelo Windows Installer e o procedimento utilizado para permitir o prosseguimento da instalação.
 
-A solução foi identificar o pacote MSI original armazenado no cache do Windows Installer e disponibilizá-lo novamente em uma pasta acessível.
+O procedimento foi realizado preservando a instalação existente do SQL Server e sem alterar diretamente os arquivos do cache do Windows Installer.
 
-2. Cenário encontrado
+Ambiente
 
-Sistema: Windows.
+Item
 
-Banco de dados: Microsoft SQL Server 2019 Developer.
+Configuração
 
-Objetivo: adicionar uma segunda instância do SQL Server.
+Máquina virtual
 
-Componente envolvido: Microsoft OLE DB Driver for SQL Server.
+VM 101
 
-Versão identificada: 18.7.4.0.
+Nome no Proxmox
 
-Problema: Windows Installer não localizava o pacote msoledbsql.msi.
+SQL01
 
-Mensagem apresentada
+Nome no Windows
 
-O instalador solicitava o pacote:
+DBSRV1
 
-msoledbsql.msi
+Sistema operacional
 
-Inicialmente, foram apresentadas referências a pastas temporárias e caminhos de instalação que não continham o pacote esperado.
+Windows Server 2019 Datacenter Evaluation
 
-3. Investigação e diagnóstico
+Banco de dados instalado
 
-Etapa 1 — Verificar os drivers ODBC
+SQL Server 2019 Developer
 
-Foi utilizado o PowerShell para verificar os drivers disponíveis:
+Instância existente
 
-Get-OdbcDriver -Platform All |
-Where-Object { $_.Name -like '*SQL Server*' } |
-Format-Table Name, Platform
+Padrão
 
-Resultado: foram identificados os drivers ODBC 17 nas arquiteturas de 32 e 64 bits.
+Nova instalação pretendida
 
-Etapa 2 — Identificar o OLE DB instalado
+Segunda instância do SQL Server
 
-O seguinte comando foi utilizado:
+Driver ODBC identificado
 
-Get-ItemProperty `
-"HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" ,
-"HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*" |
-Where-Object {$_.DisplayName -like "*OLE DB Driver*"} |
-Select-Object DisplayName, DisplayVersion, InstallLocation
+ODBC Driver 17
 
-Foi identificada a versão:
+Driver OLE DB identificado
 
 Microsoft OLE DB Driver 18.7.4.0
 
-Etapa 3 — Verificar o MSI baixado
+Problema identificado
 
-Foi realizado o download do pacote oficial da Microsoft.
+Durante a tentativa de adicionar uma segunda instância do SQL Server 2019, o Windows Installer passou a solicitar repetidamente o arquivo msoledbsql.msi.
 
-O arquivo foi analisado para verificar:
+A solicitação impedia o prosseguimento normal da instalação.
 
-ProductName;
+Inicialmente, foram verificadas as dependências relacionadas aos drivers de conexão do SQL Server. O ODBC Driver 17 estava instalado nas versões x86 e x64. Também foram instalados os pacotes redistribuíveis do Microsoft Visual C++ nas duas arquiteturas.
 
-ProductVersion;
+Foi tentada a instalação do Microsoft OLE DB Driver 19, porém a solicitação do arquivo MSI continuou ocorrendo.
 
-ProductCode;
+Identificação do pacote MSI
 
-Manufacturer;
+Durante a investigação, foi verificado que o Windows continuava identificando o Microsoft OLE DB Driver na versão 18.7.4.0.
 
-Assinatura digital.
+O pacote MSI baixado externamente apresentou um ProductCode diferente daquele registrado no Windows Installer.
 
-Foi confirmado que o arquivo possuía a versão esperada e assinatura válida.
+Item
 
-Entretanto, seu ProductCode era diferente daquele registrado na instalação existente.
+Pacote baixado
 
-Isso indicou que o pacote baixado não correspondia à identidade MSI da instalação que o Windows estava tentando recuperar.
+Pacote registrado
 
-Etapa 4 — Identificar o pacote original no Windows Installer
-
-Utilizamos o Windows Installer COM API para consultar a localização do pacote original.
-
-$installer = New-Object -ComObject WindowsInstaller.Installer
-
-$codigo = "{76EB75D2-CCF6-41A9-90B6-922DE9146276}"
-
-$local = $installer.ProductInfo($codigo, "LocalPackage")
-
-Write-Host "Pacote MSI original:" $local
-
-Write-Host "Arquivo existe:" (Test-Path $local)
-
-Resultado encontrado:
-
-Pacote MSI original: C:\Windows\Installer\1bbca8.msi
-Arquivo existe: True
-
-Descoberta: o pacote original ainda estava presente no cache do Windows Installer.
-
-Etapa 5 — Confirmar a identidade do pacote original
-
-Foi realizada a leitura das propriedades internas do MSI:
-
-$arquivo = "C:\Windows\Installer\1bbca8.msi"
-
-$installer = New-Object -ComObject WindowsInstaller.Installer
-$db = $installer.OpenDatabase($arquivo, 0)
-
-foreach ($campo in @(
-    "ProductName",
-    "ProductVersion",
-    "ProductCode",
-    "Manufacturer"
-)) {
-    $view = $db.OpenView(
-        "SELECT ``Value`` FROM ``Property`` WHERE ``Property``='$campo'"
-    )
-
-    $view.Execute()
-    $registro = $view.Fetch()
-
-    if ($registro) {
-        Write-Host "$campo : $($registro.StringData(1))"
-    }
-
-    $view.Close()
-}
-
-Resultado:
-
-ProductName : Microsoft OLE DB Driver for SQL Server
-ProductVersion : 18.7.4.0
-ProductCode : {76EB75D2-CCF6-41A9-90B6-922DE9146276}
-Manufacturer : Microsoft Corporation
-
-O ProductCode correspondia exatamente ao produto registrado no Windows.
-
-4. Procedimento de recuperação
-
-Com o pacote original identificado, foi criada uma pasta para disponibilizar uma cópia do MSI.
-
-Criar a pasta
-
-New-Item -ItemType Directory -Force `
--Path "C:\SQLDrivers\OLEDB1874_CACHE"
-
-Copiar o pacote original
-
-Copy-Item `
-"C:\Windows\Installer\1bbca8.msi" `
-"C:\SQLDrivers\OLEDB1874_CACHE\msoledbsql.msi"
-
-Verificar a cópia
-
-Get-Item "C:\SQLDrivers\OLEDB1874_CACHE\msoledbsql.msi"
-
-Resultado:
-
-Name   : msoledbsql.msi
-Length : 7188480
-
-O arquivo original permaneceu preservado em C:\Windows\Installer.
-
-Informar a origem ao Windows Installer
-
-Quando a janela solicitando msoledbsql.msi apareceu novamente:
-
-Foi selecionada a opção Browse.
-
-Foi indicada a pasta C:\SQLDrivers\OLEDB1874_CACHE.
-
-Foi selecionado o arquivo msoledbsql.msi.
-
-O Windows Installer aparentemente aceitou o pacote e permitiu prosseguir.
-
-5. Por que essa solução funcionou?
-
-O Windows Installer mantém informações sobre os produtos instalados, incluindo seus identificadores e referências aos pacotes MSI utilizados durante a instalação.
-
-Neste caso, o Windows solicitava um pacote correspondente ao OLE DB Driver 18.7.4.0.
-
-O pacote baixado separadamente possuía um ProductCode diferente.
-
-Ao consultar o Windows Installer, conseguimos descobrir que o pacote original ainda estava disponível em:
-
-C:\Windows\Installer\1bbca8.msi
-
-A cópia desse arquivo para uma pasta acessível permitiu fornecer ao instalador o pacote correspondente ao produto registrado.
-
-Lição principal: quando o Windows Installer solicita um MSI ausente, não basta procurar outro arquivo com o mesmo nome ou versão. É importante identificar o produto registrado e localizar o pacote correspondente.
-
-6. Cuidados importantes
-
-Não apagar arquivos manualmente de C:\Windows\Installer.
-
-Não desinstalar drivers sem identificar suas dependências.
-
-Não assumir que dois MSI com o mesmo nome são o mesmo pacote.
-
-Comparar ProductCode e ProductVersion.
-
-Preservar a instalação funcional do SQL Server.
-
-Realizar cópias dos pacotes antes de qualquer procedimento de recuperação.
-
-7. Conhecimentos utilizados
-
-PowerShell;
-
-Windows Installer;
-
-Microsoft OLE DB Driver;
-
-Microsoft ODBC Driver;
-
-Windows Registry;
-
-MSI ProductCode;
-
-COM Automation;
-
-Diagnóstico e recuperação de componentes;
-
-Troubleshooting de instalação de software.
-
-8. Referências oficiais
+Produto
 
 Microsoft OLE DB Driver for SQL Server
 
-Windows Installer Documentation
+Microsoft OLE DB Driver for SQL Server
 
-Windows Installer COM Automation
+Versão
 
-9. Conclusão
+18.7.4.0
 
-O problema foi investigado utilizando ferramentas nativas do Windows e PowerShell.
+18.7.4.0
 
-A recuperação foi possível porque o pacote MSI original ainda estava presente no cache do Windows Installer, permitindo sua identificação e cópia para uma localização acessível.
+ProductCode
 
-O procedimento aparentemente resolveu a solicitação do pacote durante o processo de instalação da segunda instância do SQL Server.
+{331567C2-6A4D-44EF-9F99-940438FECB2F}
 
-Observação: ainda é necessário confirmar a conclusão integral da instalação da segunda instância e validar o funcionamento simultâneo das duas instâncias.
+{76EB75D2-CCF6-41A9-90B6-922DE9146276}
 
-Este estudo de caso demonstra a importância de investigar a origem de erros de instalação antes de recorrer à reinstalação de componentes.
+Por meio da consulta à propriedade LocalPackage do Windows Installer, foi identificado que o pacote associado ao produto registrado estava localizado em:
+
+C:\Windows\Installer\1bbca8.msi
+
+A existência do arquivo foi confirmada e suas propriedades foram verificadas, incluindo nome do produto, versão e ProductCode.
+
+Procedimento realizado
+
+Foi criado um diretório auxiliar para armazenar uma cópia do pacote MSI identificado no cache do Windows Installer.
+
+New-Item -ItemType Directory -Path "C:\SQLDrivers\OLEDB1874_CACHE" -Force
+
+O arquivo localizado no cache foi copiado para o novo diretório, utilizando o nome solicitado pelo instalador.
+
+Copy-Item `
+    "C:\Windows\Installer\1bbca8.msi" `
+    "C:\SQLDrivers\OLEDB1874_CACHE\msoledbsql.msi" `
+    -Force
+
+Em seguida, foi verificada a existência do arquivo copiado.
+
+Test-Path "C:\SQLDrivers\OLEDB1874_CACHE\msoledbsql.msi"
+
+Resultado observado:
+
+Item
+
+Resultado
+
+Arquivo
+
+msoledbsql.msi
+
+Diretório
+
+C:\SQLDrivers\OLEDB1874_CACHE
+
+Tamanho aproximado
+
+7,18 MB
+
+Existência do arquivo
+
+Confirmada
+
+Quando o Windows Installer solicitou novamente o arquivo msoledbsql.msi, foi selecionada a cópia armazenada no diretório auxiliar.
+
+Após a seleção, o instalador aparentemente aceitou o pacote e permitiu o prosseguimento da operação.
+
+Resultado obtido
+
+A identificação do pacote MSI registrado no Windows e sua disponibilização em um diretório acessível permitiram atender à solicitação do Windows Installer.
+
+A instalação aparentemente conseguiu avançar após a seleção do arquivo correspondente ao produto registrado.
+
+Validação
+
+Resultado registrado
+
+Verificação do ODBC Driver 17
+
+Concluída
+
+Verificação dos pacotes Visual C++
+
+Concluída
+
+Identificação da versão do OLE DB Driver
+
+Concluída
+
+Identificação do ProductCode registrado
+
+Concluída
+
+Localização do pacote MSI no Windows
+
+Concluída
+
+Cópia do pacote para diretório auxiliar
+
+Concluída
+
+Seleção do pacote durante a solicitação
+
+Aceita aparentemente
+
+Conclusão da instalação da segunda instância
+
+Pendente de confirmação
+
+Conexão com a segunda instância pelo SSMS
+
+Pendente
+
+Observações
+
+O procedimento utilizou uma cópia do pacote MSI associado ao produto já registrado no Windows Installer.
+
+O diretório C:\Windows\Installer não foi alterado diretamente. Também não foi realizada a desinstalação dos drivers ODBC ou OLE DB durante a tentativa de correção.
+
+A aceitação do pacote MSI não comprova, isoladamente, que a instalação da segunda instância foi concluída corretamente.
+
+Próximas validações
+
+Após a conclusão do assistente de instalação, deverão ser verificadas a criação da segunda instância, a disponibilidade dos serviços correspondentes e a possibilidade de conexão pelo SQL Server Management Studio.
+
+Também deverá ser confirmada a continuidade do funcionamento da instância padrão já existente.
+
+Para identificar a instância após a conexão pelo SSMS, poderá ser utilizada a seguinte consulta:
+
+SELECT
+    SERVERPROPERTY('ServerName') AS Servidor,
+    SERVERPROPERTY('InstanceName') AS Instancia;
+
+Em uma instância nomeada, a coluna InstanceName deverá apresentar o nome configurado durante a instalação. Para a instância padrão, o resultado esperado é NULL.
